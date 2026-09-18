@@ -28,7 +28,8 @@ Any OpenAI-shaped `/chat/completions` endpoint works: change `BASE_URL` and
 1. **Config** — base URL, model, API key, `MAX_STEPS`, `MAX_TOOL_OUTPUT`.
 2. **`call_model`** — one POST of the whole message list; HTTP errors surface the body.
 3. **Three tools** — `read_file`, `write_file`, `run_bash`, each a function plus a schema.
-4. **`TOOLS` / `TOOL_FUNCS`** — schemas sent to the model, names mapped to functions.
+4. **`TOOLS`** — one dict keyed by tool name holding `{fn, schema, mutating}`;
+   `TOOL_SCHEMAS` is what gets sent to the model.
 5. **`truncate`** — keeps tool output bounded; one unbounded `cat` can end the session.
 6. **`approve`** — the y/n gate before writes and shell commands.
 7. **`run_tool`** — parses model-authored JSON, dispatches, returns errors as text.

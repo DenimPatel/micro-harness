@@ -74,58 +74,35 @@ def run_bash(command):
 
 
 # --- tool registration ------------------------------------------------------
-# Two literals, one place to add a tool: the schema sent to the model, and the
-# function that answers it.
+# One row per tool: function, description, typed arguments, and whether it
+# mutates the world. The schema the model sees and the dispatch table both come
+# from this, so adding a tool is adding one row.
 
-TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "read_file",
-            "description": "Read a text file and return its contents.",
-            "parameters": {
-                "type": "object",
-                "properties": {"path": {"type": "string"}},
-                "required": ["path"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "write_file",
-            "description": "Write text to a file, replacing it.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string"},
-                    "content": {"type": "string"},
-                },
-                "required": ["path", "content"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "run_bash",
-            "description": "Run a shell command and return exit code, stdout and stderr.",
-            "parameters": {
-                "type": "object",
-                "properties": {"command": {"type": "string"}},
-                "required": ["command"],
-            },
-        },
-    },
-]
+JSON_TYPES = {str: "string", int: "integer", float: "number", bool: "boolean"}
 
-TOOL_FUNCS = {
-    "read_file": read_file,
-    "write_file": write_file,
-    "run_bash": run_bash,
-}
 
-MUTATING_TOOLS = {"write_file", "run_bash"}  # read_file runs unasked
+def tool(fn, description, params, mutating=False):
+    """Build the JSON schema for fn from a {argument: python_type} table."""
+    properties = {key: {"type": JSON_TYPES[kind]} for key, kind in params.items()}
+    function = {
+        "name": fn.__name__,
+        "description": description,
+        "parameters": {"type": "object", "required": list(params),
+                       "properties": properties},
+    }
+    return {"fn": fn, "mutating": mutating,
+            "schema": {"type": "function", "function": function}}
+
+
+TOOLS = dict(
+    read_file=tool(read_file, "Read a text file and return its contents.",
+                   {"path": str}),
+    write_file=tool(write_file, "Write text to a file, replacing it.",
+                    {"path": str, "content": str}, mutating=True),
+    run_bash=tool(run_bash, "Run a shell command and return exit code, stdout and stderr.",
+                  {"command": str}, mutating=True),
+)
+TOOL_SCHEMAS = [spec["schema"] for spec in TOOLS.values()]  # what the model sees
 
 
 # --- truncation -------------------------------------------------------------
@@ -158,18 +135,16 @@ def approve(summary):
 # model, not crashes for the user.
 
 def run_tool(name, arguments_json):
-    if name not in TOOL_FUNCS:
-        return "error: unknown tool %r" % name
     try:
+        spec = TOOLS[name]
         arguments = json.loads(arguments_json)
-    except json.JSONDecodeError as error:
-        return "error: invalid JSON arguments: %s" % error
-    if not isinstance(arguments, dict):
-        return "error: arguments must be a JSON object"
-    if name in MUTATING_TOOLS and not approve("%s(%s)" % (name, arguments_json)):
-        return "user denied this call"
-    try:
-        return str(TOOL_FUNCS[name](**arguments))
+        if spec["mutating"] and not approve("%s(%s)" % (name, arguments_json)):
+            return "user denied this call"
+        return str(spec["fn"](**arguments))
+    except (json.JSONDecodeError, TypeError, KeyError) as error:
+        # Unknown tool, malformed JSON, non-object JSON (`**` needs a mapping),
+        # or argument names that do not match the signature.
+        return "error: bad tool call %s: %s" % (name, error)
     except Exception as error:  # a bad path is a tool result, not a crash
         return "error: %s: %s" % (type(error).__name__, error)
 
@@ -177,15 +152,15 @@ def run_tool(name, arguments_json):
 # --- system prompt ----------------------------------------------------------
 # Deliberately unimpressive: prompt engineering is orthogonal to the loop.
 
-SYSTEM_PROMPT = (
-    "You are a coding agent working in the current directory.\n"
-    "Your tools are read_file, write_file and run_bash.\n"
-    "Prefer small steps: read before you write, run what you write.\n"
-    "Use run_bash for listing files, searching, and editing.\n"
-    "When a tool fails, read the error and try a different approach.\n"
-    "You cannot ask the user questions; the y/n approval prompt is theirs.\n"
-    "When you are done, say briefly what you did and what you verified.\n"
-)
+SYSTEM_PROMPT = """\
+You are a coding agent working in the current directory.
+Your tools are read_file, write_file and run_bash.
+Prefer small steps: read before you write, run what you write.
+Use run_bash for listing files, searching, and editing.
+When a tool fails, read the error and try a different approach.
+You cannot ask the user questions; the y/n approval prompt is theirs.
+When you are done, say briefly what you did and what you verified.
+"""
 
 
 # --- the harness ------------------------------------------------------------
@@ -205,7 +180,7 @@ def main():
         messages.append({"role": "user", "content": user})
 
         for _ in range(MAX_STEPS):
-            msg = call_model(messages, TOOLS)
+            msg = call_model(messages, TOOL_SCHEMAS)
             # Invariant 1: append the assistant message verbatim, tool_calls and all.
             messages.append(msg)
 
