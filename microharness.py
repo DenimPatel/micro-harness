@@ -8,6 +8,7 @@ Everything else is ergonomics and safety layered on that loop.
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import urllib.error
@@ -23,6 +24,7 @@ except KeyError:
     sys.exit("error: OPENROUTER_API_KEY is not set (export OPENROUTER_API_KEY=...)")
 
 MAX_STEPS = 12  # tool-call rounds per user turn; bounds the cost of a stuck model
+COMMAND_TIMEOUT = 60  # seconds per shell command
 MAX_TOOL_OUTPUT = 4000  # characters; one unbounded `cat` can end the session
 
 
@@ -57,13 +59,20 @@ def call_model(messages, tools):
 # Dedicated file tools are ergonomics, not capability.
 
 def run_bash(command):
-    completed = subprocess.run(
-        ["bash", "-c", command], capture_output=True, errors="replace", timeout=60,
+    process = subprocess.Popen(
+        ["bash", "-c", command], errors="replace",
         stdin=subprocess.DEVNULL,  # the keyboard belongs to the user, not the command
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        start_new_session=True,  # its own process group, so children can be killed too
     )
-    return "exit %d\nstdout:\n%s\nstderr:\n%s" % (
-        completed.returncode, completed.stdout, completed.stderr,
-    )
+    try:
+        stdout, stderr = process.communicate(timeout=COMMAND_TIMEOUT)
+        status = "exit %d" % process.returncode
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        stdout, stderr = process.communicate()  # whatever it printed before the kill
+        status = "killed: timed out after %d seconds" % COMMAND_TIMEOUT
+    return "%s\nstdout:\n%s\nstderr:\n%s" % (status, stdout, stderr)
 
 
 # What the model sees: a name, a description, and a JSON schema for the arguments.
@@ -120,7 +129,7 @@ def run_tool(name, arguments_json):
         if not approve():
             return "user denied this call"
         return run_bash(**arguments)
-    except Exception as error:  # bad JSON, wrong arguments, a timeout
+    except Exception as error:  # bad JSON or wrong arguments
         return "error: %s: %s" % (type(error).__name__, error)
 
 
