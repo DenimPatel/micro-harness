@@ -102,12 +102,9 @@ recover instead of the process dying.
 - **Prompt caching** — the full list is resent and re-billed every step.
 - **Structured file editing** — shell commands, not a search/replace tool.
 
-These are the layers, not the core. To see them added back:
-
-- [macro-harness](https://github.com/DenimPatel/macro-harness) — the same loop
-  with these twelve put back, one module each.
-- [deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) — a
-  production harness, where the loop is the `core/agent-loop` package.
+These are the layers, not the core. To see them added back, read
+[macro-harness](https://github.com/DenimPatel/macro-harness): the same loop with
+these twelve put back, one module each.
 
 ## License
 
