@@ -171,11 +171,14 @@ def main():
             # result, or the next request is rejected. No skipping, no reordering.
             for call in msg["tool_calls"]:
                 function = call["function"]
-                result = run_tool(function["name"], function["arguments"])
+                result = truncate(run_tool(function["name"], function["arguments"]))
+                # Show what the model sees, minus control codes that could redraw
+                # the screen.
+                print("".join(c for c in result if c.isprintable() or c in "\n\t"))
                 messages.append({
                     "role": "tool",
                     "tool_call_id": call["id"],
-                    "content": truncate(result),
+                    "content": result,
                 })
         else:
             # MAX_STEPS exists so a model looping on a failing command stops costing.

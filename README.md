@@ -16,7 +16,8 @@ you> write me a flappy bird game I can play in the terminal, as a bash script ca
 
 `deepseek-v4.1-flash-1214` wrote [`examples/flappy.sh`](examples/flappy.sh) and an
 auto-player to test it. It took that prompt and one bug report. Here is the real
-session, with long commands cut at `…` and some steps skipped at `[...]`:
+session, with long commands cut at `…`, some steps skipped at `[...]`, and command
+output left out:
 
 ```text
 I'll start by checking what's available in the environment.
