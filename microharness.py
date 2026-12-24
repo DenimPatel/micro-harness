@@ -13,13 +13,14 @@ import sys
 import urllib.error
 import urllib.request
 
-BASE_URL = "https://api.deepseek.com"  # any OpenAI-shaped endpoint works here
-MODEL = "deepseek-chat"
+# Any OpenAI-shaped endpoint works here.
+BASE_URL = os.environ.get("MICRO_BASE_URL", "https://openrouter.ai/api/v1")
+MODEL = os.environ.get("MICRO_MODEL", "deepseek/deepseek-v4.1-flash-1214")
 
 try:
-    API_KEY = os.environ["DEEPSEEK_API_KEY"]
+    API_KEY = os.environ["OPENROUTER_API_KEY"]
 except KeyError:
-    sys.exit("error: DEEPSEEK_API_KEY is not set (export DEEPSEEK_API_KEY=...)")
+    sys.exit("error: OPENROUTER_API_KEY is not set (export OPENROUTER_API_KEY=...)")
 
 MAX_STEPS = 12  # tool-call rounds per user turn; bounds the cost of a stuck model
 MAX_TOOL_OUTPUT = 4000  # characters; one unbounded `cat` can end the session
@@ -39,70 +40,45 @@ def call_model(messages, tools):
         },
     )
     try:
-        with urllib.request.urlopen(request) as response:
+        with urllib.request.urlopen(request, timeout=300) as response:
             payload = json.loads(response.read())
     except urllib.error.HTTPError as error:
         # Silent API errors are the most confusing failure mode for a beginner.
-        raise RuntimeError(
-            "model call failed: %s %s" % (error.code, error.read().decode())
-        )
+        raise RuntimeError("%s %s" % (error.code, error.read().decode()))
+    # OpenRouter can also report a failure in the body of a 200 response.
+    error = payload.get("error") or payload["choices"][0].get("error")
+    if error:
+        raise RuntimeError(error)
     return payload["choices"][0]["message"]
 
 
-# --- tools ------------------------------------------------------------------
-# read/write/shell is a complete substrate: list_files, grep and edit are all
-# shell one-liners. Shipping them would be ergonomics, not capability.
-
-def read_file(path):
-    with open(path, "r", encoding="utf-8", errors="replace") as handle:
-        return handle.read()
-
-
-def write_file(path, content):
-    with open(path, "w", encoding="utf-8") as handle:
-        handle.write(content)
-    return "wrote %d bytes to %s" % (len(content.encode()), path)
-
+# --- the tool ---------------------------------------------------------------
+# One tool is enough: cat reads, a heredoc writes, grep searches, sed edits.
+# Dedicated file tools are ergonomics, not capability.
 
 def run_bash(command):
     completed = subprocess.run(
-        command, shell=True, capture_output=True, text=True, timeout=60
+        ["bash", "-c", command], capture_output=True, errors="replace", timeout=60,
+        stdin=subprocess.DEVNULL,  # the keyboard belongs to the user, not the command
     )
     return "exit %d\nstdout:\n%s\nstderr:\n%s" % (
         completed.returncode, completed.stdout, completed.stderr,
     )
 
 
-# --- tool registration ------------------------------------------------------
-# One row per tool: function, description, typed arguments, and whether it
-# mutates the world. The schema the model sees and the dispatch table both come
-# from this, so adding a tool is adding one row.
-
-JSON_TYPES = {str: "string", int: "integer", float: "number", bool: "boolean"}
-
-
-def tool(fn, description, params, mutating=False):
-    """Build the JSON schema for fn from a {argument: python_type} table."""
-    properties = {key: {"type": JSON_TYPES[kind]} for key, kind in params.items()}
-    function = {
-        "name": fn.__name__,
-        "description": description,
-        "parameters": {"type": "object", "required": list(params),
-                       "properties": properties},
-    }
-    return {"fn": fn, "mutating": mutating,
-            "schema": {"type": "function", "function": function}}
-
-
-TOOLS = dict(
-    read_file=tool(read_file, "Read a text file and return its contents.",
-                   {"path": str}),
-    write_file=tool(write_file, "Write text to a file, replacing it.",
-                    {"path": str, "content": str}, mutating=True),
-    run_bash=tool(run_bash, "Run a shell command and return exit code, stdout and stderr.",
-                  {"command": str}, mutating=True),
-)
-TOOL_SCHEMAS = [spec["schema"] for spec in TOOLS.values()]  # what the model sees
+# What the model sees: a name, a description, and a JSON schema for the arguments.
+TOOL_SCHEMAS = [{
+    "type": "function",
+    "function": {
+        "name": "run_bash",
+        "description": "Run a bash command and return exit code, stdout and stderr.",
+        "parameters": {
+            "type": "object",
+            "properties": {"command": {"type": "string"}},
+            "required": ["command"],
+        },
+    },
+}]
 
 
 # --- truncation -------------------------------------------------------------
@@ -118,12 +94,12 @@ def truncate(text, n=MAX_TOOL_OUTPUT):
 
 
 # --- approval ---------------------------------------------------------------
-# This y/n prompt is the whole of the harness's safety story. A denial is not
-# an exception: it returns a string to the model, which can adapt.
+# This y/n prompt is the whole of the harness's safety story: nothing runs without
+# it. A denial is not an exception: it returns a string to the model, which can adapt.
 
-def approve(summary):
+def approve():
     try:
-        answer = input("approve %s? [y/N] " % summary)
+        answer = input("approve? [y/N] ")
     except EOFError:  # end of input is a denial, not a crash
         return False
     return answer.strip().lower() in ("y", "yes")
@@ -136,16 +112,15 @@ def approve(summary):
 
 def run_tool(name, arguments_json):
     try:
-        spec = TOOLS[name]
+        if name != "run_bash":
+            return "error: unknown tool %s" % name
         arguments = json.loads(arguments_json)
-        if spec["mutating"] and not approve("%s(%s)" % (name, arguments_json)):
+        # Shown as escaped JSON so control characters cannot disguise a command.
+        print("\n[%s %s]" % (name, json.dumps(arguments)))
+        if not approve():
             return "user denied this call"
-        return str(spec["fn"](**arguments))
-    except (json.JSONDecodeError, TypeError, KeyError) as error:
-        # Unknown tool, malformed JSON, non-object JSON (`**` needs a mapping),
-        # or argument names that do not match the signature.
-        return "error: bad tool call %s: %s" % (name, error)
-    except Exception as error:  # a bad path is a tool result, not a crash
+        return run_bash(**arguments)
+    except Exception as error:  # bad JSON, wrong arguments, a timeout
         return "error: %s: %s" % (type(error).__name__, error)
 
 
@@ -154,10 +129,9 @@ def run_tool(name, arguments_json):
 
 SYSTEM_PROMPT = """\
 You are a coding agent working in the current directory.
-Your tools are read_file, write_file and run_bash.
+Your only tool is run_bash. Use it to read, search, write and run files.
 Prefer small steps: read before you write, run what you write.
-Use run_bash for listing files, searching, and editing.
-When a tool fails, read the error and try a different approach.
+When a command fails, read the error and try a different approach.
 You cannot ask the user questions; the y/n approval prompt is theirs.
 When you are done, say briefly what you did and what you verified.
 """
@@ -180,12 +154,17 @@ def main():
         messages.append({"role": "user", "content": user})
 
         for _ in range(MAX_STEPS):
-            msg = call_model(messages, TOOL_SCHEMAS)
+            try:
+                msg = call_model(messages, TOOL_SCHEMAS)
+            except Exception as error:  # a failed request should not end the session
+                print("\n[model call failed: %s]" % error)
+                break
             # Invariant 1: append the assistant message verbatim, tool_calls and all.
             messages.append(msg)
 
+            if msg.get("content"):  # may accompany tool calls, not just end the turn
+                print("\n" + msg["content"])
             if not msg.get("tool_calls"):
-                print("\n" + (msg.get("content") or ""))
                 break
 
             # Invariant 2: every tool_call gets exactly one matching role:"tool"
@@ -199,7 +178,7 @@ def main():
                     "content": truncate(result),
                 })
         else:
-            # MAX_STEPS exists so a model looping on a failing tool stops costing money.
+            # MAX_STEPS exists so a model looping on a failing command stops costing.
             print("\n[stopped: reached MAX_STEPS tool rounds]")
 
         # Invariant 3: messages is append-only and resent in full every request.

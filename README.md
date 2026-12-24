@@ -1,41 +1,79 @@
 # micro-harness
 
-An agent harness in one file, standard library only. The whole thing fits in a
-sitting, so you can see what an agent minimally is before you see it scaled up
-and made replaceable in a production harness.
+An agent harness you can read in ten minutes: one Python file, one tool,
+standard library only.
 
 The thesis: **an agent is a while-loop around a chat completion that is allowed
 to call functions.** Everything else is ergonomics and safety layered on that loop.
 
+## Example: Flappy Bird
+
+```text
+you> write me a flappy bird game I can play in the terminal, as a bash script called flappy.sh -- without using any library
+```
+
+![Flappy Bird in a terminal: green pipes, a yellow bird and a score of 7](examples/flappy.png)
+
+`deepseek-v4.1-flash-1214` wrote [`examples/flappy.sh`](examples/flappy.sh) and an
+auto-player to test it. It took that prompt and one bug report. Here is the real
+session, with long commands cut at `…` and some steps skipped at `[...]`:
+
+```text
+I'll start by checking what's available in the environment.
+
+[run_bash {"command": "bash --version | head -2; echo \"---\"; uname -a; …"}]
+approve? [y/N] y
+
+[...]
+
+[run_bash {"command": "cat > flappy.sh <<'SCRIPT_EOF'\n#!/usr/bin/env bash\n…"}]
+approve? [y/N] y
+
+[...]
+
+Bot scored 18 without dying — the game is playable. Now testing death → game over → restart → quit, plus high-score persistence and frame rate.
+
+[run_bash {"command": "cd . && cat > /tmp/deathtest.py <<'PY'\n…"}]
+approve? [y/N] y
+
+[stopped: reached MAX_STEPS tool rounds]
+
+you> it works, but after game over the screen says SPACE = play again and SPACE does nothing, only R restarts. fix that, nothing else
+
+[...]
+
+SPACE now restarts and begins a new game immediately.
+```
+
+Play it with `bash examples/flappy.sh`.
+
 ## Run it
 
-```sh
-export DEEPSEEK_API_KEY=sk-...
-python3 microharness.py
-```
-
-It runs shell commands in the current directory, so use a scratch directory:
+You need Python 3, bash and an [OpenRouter](https://openrouter.ai/keys) API key.
 
 ```sh
-mkdir /tmp/scratch && cd /tmp/scratch && python3 /path/to/microharness.py
+git clone https://github.com/DenimPatel/micro-harness
+export OPENROUTER_API_KEY=sk-or-...
+mkdir scratch && cd scratch
+python3 ../micro-harness/microharness.py
 ```
 
-Any OpenAI-shaped `/chat/completions` endpoint works: change `BASE_URL` and
-`MODEL` in the config section.
+The default model is `deepseek/deepseek-v4.1-flash-1214`; set `MICRO_MODEL` to use
+another. Any OpenAI-shaped `/chat/completions`
+endpoint works too: set `MICRO_BASE_URL`, and put that endpoint's key in
+`OPENROUTER_API_KEY` (any value will do for a local server that ignores it).
 
-## Anatomy
+## Safety
 
-1. **Config** — base URL, model, API key, `MAX_STEPS`, `MAX_TOOL_OUTPUT`.
-2. **`call_model`** — one POST of the whole message list; HTTP errors surface the body.
-3. **Three tools** — `read_file`, `write_file`, `run_bash`, each a function plus a schema.
-4. **`TOOLS`** — one dict keyed by tool name holding `{fn, schema, mutating}`;
-   `TOOL_SCHEMAS` is what gets sent to the model.
-5. **`truncate`** — keeps tool output bounded; one unbounded `cat` can end the session.
-6. **`approve`** — the y/n gate before writes and shell commands.
-7. **`run_tool`** — parses model-authored JSON, dispatches, returns errors as text.
-8. **`SYSTEM_PROMPT`** — a few lines of role and rules; prompt engineering is orthogonal.
-9. **`main`** — the outer user loop and the inner step loop.
-10. **`__main__`** — runs `main`, catches `KeyboardInterrupt`.
+Every command waits for your y/n. That prompt is the entire safety story: there
+is no sandbox. An approved command runs with your privileges and can reach any
+file you can, and its output is sent to the model provider. The scratch directory
+is a habit, not a boundary. Use a container if that matters to you.
+
+## Why only bash
+
+One tool is enough: `cat` reads, a heredoc writes, `grep` searches, `sed` edits.
+Dedicated file tools make a model more reliable, not more capable.
 
 ## The loop, in prose
 
@@ -43,29 +81,34 @@ Any OpenAI-shaped `/chat/completions` endpoint works: change `BASE_URL` and
 Each user turn is appended, then the harness enters an inner loop of at most
 `MAX_STEPS` steps. Each step calls the model with the full message list and
 appends the assistant message **verbatim**. If that message has no `tool_calls`,
-the loop prints its text and the turn is over. Otherwise every `tool_call` is
-run and answered by exactly one `role: "tool"` message carrying a matching
-`tool_call_id`. The list is append-only and resent in full on every request,
-which is why real harnesses need compaction. Tool failures are returned as tool
-results, so the model can recover instead of the process dying. The y/n prompt
-before writes and shell commands is the entire safety story.
+the turn is over. Otherwise every `tool_call` is run and answered by exactly one
+`role: "tool"` message carrying a matching `tool_call_id`. The list is
+append-only and resent in full on every request, which is why real harnesses
+need compaction. Tool failures are returned as tool results, so the model can
+recover instead of the process dying.
 
 ## What is deliberately missing
 
 - **Streaming** — the whole reply arrives at once; real harnesses stream tokens.
-- **Retries / backoff** — one flaky request raises; real harnesses retry.
+- **Retries / backoff** — one flaky request ends the turn; real harnesses retry.
 - **Context compaction** — `messages` grows forever; real harnesses summarise.
-- **A permissions policy** — one y/n prompt, not a rule set per tool and path.
+- **A permissions policy** — one y/n prompt, not a rule set per command and path.
 - **Sandboxing** — the shell runs with your privileges, in your directory.
 - **Session persistence and resume** — memory dies with the process.
 - **Subagents** — one loop, no delegation or fan-out.
-- **MCP** — tools are hardcoded, not discovered from a protocol.
+- **MCP** — the one tool is hardcoded, not discovered from a protocol.
 - **Parallel tool execution** — calls run one at a time.
 - **Token accounting** — no counts, no budget, no cost estimate.
 - **Prompt caching** — the full list is resent and re-billed every step.
-- **Structured file editing** — whole-file writes, not search/replace.
+- **Structured file editing** — shell commands, not a search/replace tool.
 
-These are the layers, not the core. For the same parts scaled up and made
-replaceable — the loop as `core/agent-loop`, the message list as the session
-log, tool dispatch as a guarded pipeline behind `ctx.tools` — see
-`deepseek-harness`.
+These are the layers, not the core. To see them added back:
+
+- [macro-harness](https://github.com/DenimPatel/macro-harness) — the same loop
+  with these twelve put back, one module each.
+- [deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) — a
+  production harness, where the loop is the `core/agent-loop` package.
+
+## License
+
+[MIT](LICENSE)
