@@ -68,10 +68,13 @@ def run_bash(command):
     try:
         stdout, stderr = process.communicate(timeout=COMMAND_TIMEOUT)
         status = "exit %d" % process.returncode
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, KeyboardInterrupt) as reason:
         os.killpg(process.pid, signal.SIGKILL)
         stdout, stderr = process.communicate()  # whatever it printed before the kill
-        status = "killed: timed out after %d seconds" % COMMAND_TIMEOUT
+        if isinstance(reason, KeyboardInterrupt):
+            status = "killed: interrupted by the user"
+        else:
+            status = "killed: timed out after %d seconds" % COMMAND_TIMEOUT
     return "%s\nstdout:\n%s\nstderr:\n%s" % (status, stdout, stderr)
 
 
@@ -109,7 +112,8 @@ def truncate(text, n=MAX_TOOL_OUTPUT):
 def approve():
     try:
         answer = input("approve? [y/N] ")
-    except EOFError:  # end of input is a denial, not a crash
+    except (EOFError, KeyboardInterrupt):  # Ctrl-D or Ctrl-C is a denial, not a crash
+        print()
         return False
     return answer.strip().lower() in ("y", "yes")
 
@@ -150,10 +154,12 @@ When you are done, say briefly what you did and what you verified.
 
 def main():
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-    print("micro-harness. Ctrl-C or Ctrl-D to exit.")
+    print("micro-harness. Ctrl-C stops the current step, Ctrl-D exits.")
     while True:
         try:
             user = input("\nyou> ")
+        except KeyboardInterrupt:  # clear the line, keep the conversation
+            continue
         except EOFError:
             print()
             break
@@ -165,6 +171,9 @@ def main():
         for _ in range(MAX_STEPS):
             try:
                 msg = call_model(messages, TOOL_SCHEMAS)
+            except KeyboardInterrupt:
+                print("\n[interrupted]")
+                break
             except Exception as error:  # a failed request should not end the session
                 print("\n[model call failed: %s]" % error)
                 break

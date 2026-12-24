@@ -59,6 +59,8 @@ mkdir scratch && cd scratch
 python3 ../micro-harness/microharness.py
 ```
 
+Ctrl-C stops the current step and keeps the conversation. Ctrl-D exits.
+
 The default model is `deepseek/deepseek-v4.1-flash-1214`; set `MICRO_MODEL` to use
 another. Any OpenAI-shaped `/chat/completions`
 endpoint works too: set `MICRO_BASE_URL`, and put that endpoint's key in
